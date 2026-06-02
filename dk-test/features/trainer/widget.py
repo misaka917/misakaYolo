@@ -349,7 +349,8 @@ class TrainerWidget(QWidget):
 
         hp_row.addWidget(QLabel("设备:"))
         self._train_device = QComboBox()
-        self._train_device.addItems(["0", "cpu"])
+        self._train_device.addItems(["cpu", "0"])
+        self._train_device.setCurrentIndex(0)
         self._train_device.setFixedWidth(80)
         hp_row.addWidget(self._train_device)
 

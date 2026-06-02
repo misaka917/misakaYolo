@@ -7,6 +7,10 @@ from PySide6.QtCore import QThread, Signal, QMutex, QWaitCondition
 from PySide6.QtGui import QImage
 from ultralytics import YOLO
 
+from features.detector.aim_assist import (
+    AimAssistConfig, HotkeyDetector, LeftClickDetector, try_aim_assist,
+)
+
 
 class ImageDetectWorker(QThread):
     """Detect objects in a single image."""
@@ -186,13 +190,16 @@ class RegionDetectWorker(QThread):
     preview = Signal(QImage)       # annotated frame as QImage (safe cross-thread)
     fps_update = Signal(float)     # current FPS
     finished = Signal()            # emitted when stopped
+    aim_assist_toggled = Signal(bool)
     error = Signal(str)
     status = Signal(str)
 
     def __init__(self, model_path: str, region: tuple[int, int, int, int],
                  output_dir: str, conf: float = 0.25, device: str = "cpu",
                  classes: list[int] | None = None, auto_save: bool = True,
-                 imgsz: int = 640, half: bool = False, detect_interval: int = 1):
+                 imgsz: int = 640, half: bool = False, detect_interval: int = 1,
+                 class_names: dict[int, str] | None = None,
+                 aim_config: AimAssistConfig | None = None):
         super().__init__()
         self.model_path = model_path
         self.region = region  # (left, top, width, height) — absolute screen coords
@@ -204,6 +211,11 @@ class RegionDetectWorker(QThread):
         self.imgsz = imgsz
         self.half = half
         self.detect_interval = detect_interval
+        self.class_names = class_names or {}
+        self.aim_config = aim_config if aim_config is not None else AimAssistConfig()
+        self._click_detector = LeftClickDetector()
+        self._toggle_detector = HotkeyDetector(self.aim_config.toggle_vk)
+        self._last_result = None
         self._stopped = False
         self._paused = False
         self._mutex = QMutex()
@@ -288,6 +300,7 @@ class RegionDetectWorker(QThread):
                         results = model(frame, conf=self.conf, device=self.device,
                                         verbose=False, classes=self.classes,
                                         imgsz=self.imgsz, half=self.half)
+                        self._last_result = results[0]
                         last_annotated = results[0].plot()
                         qimg = self._ndarray_to_qimage(last_annotated)
                     else:
@@ -296,6 +309,19 @@ class RegionDetectWorker(QThread):
                             qimg = self._ndarray_to_qimage(last_annotated)
                         else:
                             qimg = self._ndarray_to_qimage(frame)
+
+                    if self._toggle_detector.triggered():
+                        self.aim_config.enabled = not self.aim_config.enabled
+                        self.aim_assist_toggled.emit(self.aim_config.enabled)
+
+                    if self.aim_config.enabled and self._last_result is not None:
+                        try_aim_assist(
+                            self._last_result,
+                            self.class_names,
+                            self.region,
+                            self.aim_config,
+                            self._click_detector,
+                        )
 
                     if frame_count == 0:
                         self.status.emit(

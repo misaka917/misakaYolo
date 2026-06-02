@@ -126,3 +126,9 @@ class MainWindow(QMainWindow):
                 self._nav_buttons[i].setChecked(True)
                 self._show_feature(name)
                 return
+
+    def closeEvent(self, event):
+        for widget in self._feature_widgets.values():
+            if hasattr(widget, "shutdown"):
+                widget.shutdown()
+        super().closeEvent(event)
