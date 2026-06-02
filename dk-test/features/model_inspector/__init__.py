@@ -1,0 +1,1 @@
+from features.model_inspector.widget import ModelInspectorWidget
