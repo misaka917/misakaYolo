@@ -96,7 +96,7 @@ class TrainWorker(QThread):
 
     def __init__(self, data_yaml: str, base_model: str = "yolo26n.pt",
                  epochs: int = 100, batch: int = 16, imgsz: int = 640,
-                 device: str = "0", project_dir: str = ""):
+                 device: str = "cpu", project_dir: str = ""):
         super().__init__()
         self.data_yaml = data_yaml
         self.base_model = base_model

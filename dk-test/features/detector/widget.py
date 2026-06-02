@@ -15,6 +15,8 @@ from utils.app_state import AppState
 from features.detector.workers import (
     ImageDetectWorker, VideoDetectWorker, RegionDetectWorker,
 )
+from features.detector.aim_assist import AimAssistConfig
+from features.detector.hotkey_input import HotkeyInput
 from features.detector.region_selector import RegionSelector
 
 
@@ -89,7 +91,7 @@ class DetectorWidget(QWidget):
         device_layout.addWidget(QLabel("设备:"))
         self._device_combo = QComboBox()
         self._device_combo.addItems(["cpu", "0"])
-        self._device_combo.setCurrentIndex(1)
+        self._device_combo.setCurrentIndex(0)  # 默认 CPU，避免无 CUDA 时报错
         self._device_combo.setFixedWidth(80)
         self._device_combo.setStyleSheet("""
             QComboBox {
@@ -242,6 +244,43 @@ class DetectorWidget(QWidget):
         layout.addLayout(bottom_row)
 
         self._current_worker = None
+
+    def _sync_aim_config(self):
+        self._aim_config.offset_x = self._aim_offset_x.value()
+        self._aim_config.offset_y = self._aim_offset_y.value()
+        self._aim_config.offset_range = self._aim_offset_range.value()
+        self._aim_config.toggle_vk = self._aim_hotkey.vk
+        if self._current_worker and hasattr(self._current_worker, "aim_config"):
+            self._current_worker.aim_config = self._aim_config
+            if hasattr(self._current_worker, "_toggle_detector"):
+                self._current_worker._toggle_detector.set_vk(self._aim_config.toggle_vk)
+
+    def _on_aim_assist_toggled(self, checked: bool):
+        self._aim_config.enabled = checked
+        self._sync_aim_config()
+        if checked:
+            self._aim_assist_btn.setText("关闭辅助瞄准")
+            self._aim_assist_btn.setStyleSheet(
+                "background-color: #45475a; color: #a6e3a1; border: 1px solid #a6e3a1;"
+            )
+            if not (self._current_worker and self._region_stop_btn.isVisible()):
+                self._set_status("辅助瞄准已开启，请先开始区域检测")
+        else:
+            self._aim_assist_btn.setText("开启辅助瞄准")
+            self._aim_assist_btn.setStyleSheet("")
+            self._set_status("辅助瞄准已关闭")
+
+    def _on_aim_assist_hotkey_toggled(self, enabled: bool):
+        """热键切换时同步按钮状态。"""
+        self._aim_assist_btn.blockSignals(True)
+        self._aim_assist_btn.setChecked(enabled)
+        self._aim_assist_btn.blockSignals(False)
+        self._on_aim_assist_toggled(enabled)
+
+    def _on_aim_hotkey_changed(self, vk: int):
+        self._aim_config.toggle_vk = vk
+        self._sync_aim_config()
+        self._set_status(f"辅助瞄准热键已设为: {self._aim_hotkey.text()}")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -447,6 +486,57 @@ class DetectorWidget(QWidget):
         src_row.addLayout(interval_layout)
 
         layout.addLayout(src_row)
+
+        # ── 辅助瞄准 ──
+        aim_row = QHBoxLayout()
+        aim_row.setSpacing(10)
+
+        self._aim_assist_btn = QPushButton("开启辅助瞄准")
+        self._aim_assist_btn.setCheckable(True)
+        self._aim_assist_btn.setObjectName("browseBtn")
+        self._aim_assist_btn.setToolTip(
+            "区域检测运行时生效：按下鼠标左键时自动瞄准；"
+            "可用热键开关（默认鼠标侧键4）"
+        )
+        self._aim_assist_btn.toggled.connect(self._on_aim_assist_toggled)
+        aim_row.addWidget(self._aim_assist_btn)
+
+        aim_row.addWidget(QLabel("热键:"))
+        self._aim_hotkey = HotkeyInput()
+        self._aim_hotkey.hotkey_changed.connect(self._on_aim_hotkey_changed)
+        aim_row.addWidget(self._aim_hotkey)
+
+        aim_row.addWidget(QLabel("偏移X:"))
+        self._aim_offset_x = QSpinBox()
+        self._aim_offset_x.setRange(-200, 200)
+        self._aim_offset_x.setValue(0)
+        self._aim_offset_x.setFixedWidth(60)
+        self._aim_offset_x.setToolTip("固定水平偏移（像素）")
+        self._aim_offset_x.valueChanged.connect(self._sync_aim_config)
+        aim_row.addWidget(self._aim_offset_x)
+
+        aim_row.addWidget(QLabel("偏移Y:"))
+        self._aim_offset_y = QSpinBox()
+        self._aim_offset_y.setRange(-200, 200)
+        self._aim_offset_y.setValue(0)
+        self._aim_offset_y.setFixedWidth(60)
+        self._aim_offset_y.setToolTip("固定垂直偏移（像素）")
+        self._aim_offset_y.valueChanged.connect(self._sync_aim_config)
+        aim_row.addWidget(self._aim_offset_y)
+
+        aim_row.addWidget(QLabel("范围偏移:"))
+        self._aim_offset_range = QSpinBox()
+        self._aim_offset_range.setRange(0, 100)
+        self._aim_offset_range.setValue(0)
+        self._aim_offset_range.setFixedWidth(60)
+        self._aim_offset_range.setToolTip("随机偏移范围 ±N 像素，用于调试")
+        self._aim_offset_range.valueChanged.connect(self._sync_aim_config)
+        aim_row.addWidget(self._aim_offset_range)
+
+        aim_row.addStretch()
+        layout.addLayout(aim_row)
+
+        self._aim_config = AimAssistConfig()
 
         self._region_preview = QLabel()
         self._region_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -726,20 +816,25 @@ class DetectorWidget(QWidget):
             return
 
         self._populate_class_filter()
+        self._sync_aim_config()
         self._region_start_btn.setVisible(False)
         self._region_stop_btn.setVisible(True)
         self._fps_label.setVisible(True)
         self._progress_bar.setVisible(False)
 
+        state = AppState()
         self._current_worker = RegionDetectWorker(
             model, self._selected_region, self._out_dir, self._conf, self._device,
             classes=self._get_selected_class_ids(),
             auto_save=self._region_auto_save.isChecked(),
             imgsz=self._imgsz, half=self._half,
             detect_interval=self._region_interval.value(),
+            class_names=state.current_model_names,
+            aim_config=self._aim_config,
         )
         self._current_worker.preview.connect(self._show_preview_region)
         self._current_worker.fps_update.connect(self._on_fps_update)
+        self._current_worker.aim_assist_toggled.connect(self._on_aim_assist_hotkey_toggled)
         self._current_worker.finished.connect(self._on_region_done)
         self._current_worker.status.connect(self._set_status)
         self._current_worker.error.connect(self._on_worker_error)
@@ -754,9 +849,23 @@ class DetectorWidget(QWidget):
         self._fps_label.setText(f"FPS: {fps:.1f}")
 
     # ── Common ──
+    def shutdown(self):
+        """停止后台线程，关闭窗口前调用。"""
+        worker = self._current_worker
+        if worker is None:
+            return
+        if hasattr(worker, "stop"):
+            worker.stop()
+        if worker.isRunning():
+            worker.wait(5000)
+        self._current_worker = None
+
     def _stop_worker(self):
         if self._current_worker and hasattr(self._current_worker, "stop"):
             self._current_worker.stop()
+            if self._current_worker.isRunning():
+                self._current_worker.wait(5000)
+            self._current_worker = None
             self._reset_buttons()
 
     def _on_worker_error(self, msg: str):
